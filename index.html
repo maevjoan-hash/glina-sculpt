@@ -575,6 +575,20 @@ input[type=range] { width: 100%; height: 26px; accent-color: var(--wax); backgro
     </section>
 
     <section class="sec" data-tab="make">
+      <h2>Скелет <em>Armature</em></h2>
+      <p class="note">Цяла фигура в поза: за изправен човек в T- или A-поза. Ставите се намират сами; щракнете до става, за да я изберете, и я завъртете — децата ѝ я следват, кожата плавно. Или хванете ръка, крак, лакът, коляно или главата и я завлечете: ставите над нея се завъртат сами, за да стигне там. Работи върху незамаскираното на активния подобект.</p>
+      <div class="two"><button class="btn wide" id="bRigStart">Сложи скелет</button><button class="btn wide" id="bRigDrop">Махни скелета</button></div>
+      <div id="rigBody" hidden>
+        <div class="row"><label for="rigJoint">Става</label><select id="rigJoint"></select></div>
+        <div class="row" title="Около хоризонталната ос отляво надясно: навежда напред и назад"><label for="sRigX">Напред ↔ назад</label><output id="oRigX"></output><input type="range" id="sRigX" min="-180" max="180" step="1"></div>
+        <div class="row" title="Около вертикалната ос: завърта наляво и надясно"><label for="sRigY">Завъртане</label><output id="oRigY"></output><input type="range" id="sRigY" min="-180" max="180" step="1"></div>
+        <div class="row" title="Около оста към вас: накланя встрани (ръката — нагоре и надолу)"><label for="sRigZ">Встрани</label><output id="oRigZ"></output><input type="range" id="sRigZ" min="-180" max="180" step="1"></div>
+        <label class="toggle" title="Влачете става по екрана, ако не е на място (само без поза); теглата се смятат наново">Мести ставите <input type="checkbox" id="tRigEdit"></label>
+        <div class="two"><button class="btn wide" id="bRigReset">Нулирай позата</button><button class="btn wide" id="bRigApply">Приложи позата</button></div>
+      </div>
+    </section>
+
+    <section class="sec" data-tab="make">
       <h2>Косми <em>FiberMesh</em></h2>
       <p class="note">Растат от маскираното на активния подобект и стават нов подобект.</p>
       <div class="row"><label for="sFibN">Брой</label><output id="oFibN"></output><input type="range" id="sFibN" min="50" max="6000" step="50"></div>
@@ -5585,6 +5599,8 @@ function swapVerts(rec) {
   m.updateNormals(rec.idx, rec.idx.length);
   for (const a of ['position', 'normal', 'aColor', 'aMask']) uploadAll(geo.attributes[a]);
   bvhDirty = true;
+  // (a kept pose: the skeleton goes back (or again) to where its joints were)
+  if (rec.rigJ && rig && rig.mesh === m) { const t = rig.J; rig.J = rec.rigJ; rec.rigJ = t; }
 }
 // Static meshes are replaced wholesale, so the snapshot can keep their arrays;
 // dynamic meshes keep mutating theirs, so they are copied.
@@ -5615,6 +5631,8 @@ function applyRecord(rec) {
   return cur;
 }
 function pushUndo(rec) {
+  // (a pose still being set is kept first, as its own step, whatever comes now)
+  if (rig && !rig.committing && rigPosed()) rigCommit();
   if (rec.tool === undefined) rec.tool = TOOLS[curTool] || null;   // (structural steps set null: they span subtools)
   undoStack.push(rec); redoStack.length = 0; undoSerial++;
   // keep the newest steps within a memory budget (dynamic-topology strokes store whole meshes)
@@ -5625,8 +5643,21 @@ function pushUndo(rec) {
   }
   updateUndoButtons();
 }
-function undo() { if (zs) { zsUndo(); return; } if (stroke || mrPending || working || !undoStack.length) return; journalUndo(); undoSerial++; redoStack.push(applyRecord(undoStack.pop())); updateUndoButtons(); requestRender(); scheduleAutosave(); }
-function redo() { if (zs) { zsUndo(true); return; } if (stroke || mrPending || working || !redoStack.length) return; logEv('redo'); undoSerial++; undoStack.push(applyRecord(redoStack.pop())); updateUndoButtons(); requestRender(); scheduleAutosave(); }
+function undo() {
+  if (zs) { zsUndo(); return; } if (stroke || mrPending || working) return;
+  // (a pose still being set: Ctrl+Z lets it go)
+  if (rig && rig.mesh === mesh && rigPosed()) { rig.rot.fill(0); rigPose(); syncRigUI(); return; }
+  if (!undoStack.length) return;
+  journalUndo(); undoSerial++; redoStack.push(applyRecord(undoStack.pop())); rigAfterHistory(); updateUndoButtons(); requestRender(); scheduleAutosave();
+}
+function redo() { if (zs) { zsUndo(true); return; } if (stroke || mrPending || working || !redoStack.length) return; logEv('redo'); undoSerial++; undoStack.push(applyRecord(redoStack.pop())); rigAfterHistory(); updateUndoButtons(); requestRender(); scheduleAutosave(); }
+// after an undo or redo the skeleton rests on the surface as it now is (or goes, if the surface is another)
+function rigAfterHistory() {
+  if (!rig) return;
+  if (rig.mesh !== mesh || rig.idx.some((i) => i >= mesh.n)) { rig = null; syncRigUI(); drawOverlay(); return; }
+  const P = mesh.pos; rig.idx.forEach((i, k) => { rig.orig[k * 3] = P[i * 3]; rig.orig[k * 3 + 1] = P[i * 3 + 1]; rig.orig[k * 3 + 2] = P[i * 3 + 2]; });
+  drawOverlay();
+}
 function updateUndoButtons() {
   $('bUndo').disabled = !undoStack.length; $('qUndo').disabled = !undoStack.length; $('bRedo').disabled = !redoStack.length;
   renderHistory();
@@ -5745,6 +5776,7 @@ canvas.addEventListener('pointerdown', (e) => {
   if (e.button === 1) { nav = { mode: 'pan', x, y, id: e.pointerId }; e.preventDefault(); return; }
   if (e.button !== 0) return;
   if (zs) { if (!zsDown(e, x, y)) nav = { mode: e.altKey ? 'pan' : 'orbit', x, y, id: e.pointerId }; hideRing(); return; }
+  if (rig && !e.ctrlKey && !e.metaKey && rigDown(x, y, e)) { hideRing(); return; }
 
   const hit = pick(x, y);
   const ctrl = e.ctrlKey || e.metaKey;
@@ -5828,6 +5860,8 @@ canvas.addEventListener('pointermove', (e) => {
     if (gesture.kind === 'insert') { showInsertPreview(gesture); return; }
     if (gesture.kind === 'refmove') { refState.x = gesture.ox + x - gesture.x0; refState.y = gesture.oy + y - gesture.y0; refLayout(); return; }
     if (gesture.kind === 'gizmo') { applyGizmo(gesture); drawOverlay(); return; }
+    if (gesture.kind === 'rigjoint') { rigDrag(gesture); return; }
+    if (gesture.kind === 'rigreach') { const to = screenToPlane(gesture.x, gesture.y, gesture.start, gesture.camN); if (to) rigReach(gesture.joint, [to.x, to.y, to.z], 6); return; }
     if (gesture.kind === 'ffd') { moveLatticeDrag(gesture); drawOverlay(); return; }
     if (gesture.kind === 'zm') { zmMove(gesture); return; }
     if (gesture.kind === 'vdm') { vdmMove(gesture); return; }
@@ -5885,6 +5919,9 @@ function endPointer(e) {
     else if (g.kind === 'cutline') { if (moved) applyCut(g); }
     else if (g.kind === 'insert') insertShape(g);
     else if (g.kind === 'gizmo') endGizmo(g, true);
+    else if (g.kind === 'rigjoint') rigDragEnd(g);
+    // (while dragging, a few steps a move; at the end, all the way to where the pen was let go)
+    else if (g.kind === 'rigreach') { const to = screenToPlane(g.x, g.y, g.start, g.camN); if (to) rigReach(g.joint, [to.x, to.y, to.z], 40); }
     else if (g.kind === 'ffd') endLatticeDrag(g, true);
     else if (g.kind === 'zm') zmEnd(g, true);
     else if (g.kind === 'vdm') vdmEnd(g, true);
@@ -6912,6 +6949,339 @@ function bindDeform(id, out, kind, fmtv) {
   });
   el.addEventListener('change', () => { if (deformLive) { deformCommit(deformLive); deformLive = null; } el.value = 0; show(); });
 }
+
+/* ---------- Skeleton: a whole figure into a pose (Blender: Armature with automatic weights; ZBrush: ZSphere rig) ----------
+   „Сложи скелет“ finds the joints of a standing figure (T- or A-pose, any facing along z): where the legs part,
+   where the hands end, how wide the chest is; the joints can then be dragged where they belong. Every point
+   gets weights to the bones near it, by distance in space only (so a game model split along its UV seams
+   does not tear): a bone that starts at a joint counts for less behind that joint (the side of the chest
+   under the armpit goes with the chest, not with the arm), and the weights are smoothed over the surface.
+   A joint turns about three axes and carries everything after it (forward kinematics); the skin follows by
+   linear blend skinning. „Приложи позата“ keeps it as one undo step, and the skeleton stays, in its new pose,
+   for more. */
+const RIG_JOINTS = [
+  // [name, parent, label (null: an end, not turned by itself)]
+  ['hips', -1, 'Таз'], ['spine', 0, 'Кръст'], ['chest', 1, 'Гърди'], ['neck', 2, 'Врат'], ['head', 3, 'Глава'], ['headTop', 4, null],
+  ['clavL', 2, 'Лява ключица'], ['shoulderL', 6, 'Ляво рамо'], ['elbowL', 7, 'Ляв лакът'], ['wristL', 8, 'Лява китка'], ['handL', 9, null],
+  ['clavR', 2, 'Дясна ключица'], ['shoulderR', 11, 'Дясно рамо'], ['elbowR', 12, 'Десен лакът'], ['wristR', 13, 'Дясна китка'], ['handR', 14, null],
+  ['thighL', 0, 'Ляво бедро'], ['kneeL', 16, 'Ляво коляно'], ['ankleL', 17, 'Ляв глезен'], ['toeL', 18, null],
+  ['thighR', 0, 'Дясно бедро'], ['kneeR', 20, 'Дясно коляно'], ['ankleR', 21, 'Десен глезен'], ['toeR', 22, null],
+];
+const RIG_INDEX = Object.fromEntries(RIG_JOINTS.map((j, k) => [j[0], k]));
+var rig = null;   // (var: drawOverlay and pushUndo look at it from the start) { mesh, idx, orig, J (rest joints, 3 each), rot (degrees, 3 each), wI, wV (4 each), H, front, left, sel, edit }
+
+// the joints of a standing figure, from its shape
+function rigFit(m) {
+  const P = m.pos, n = m.n;
+  let y0 = Infinity, y1 = -Infinity;
+  for (let i = 0; i < n; i++) { const y = P[i * 3 + 1]; if (y < y0) y0 = y; if (y > y1) y1 = y; }
+  const H = y1 - y0, at = (f) => y0 + f * H;
+  const slice = (lo, hi, test) => { const out = []; for (let i = 0; i < n; i++) { const y = P[i * 3 + 1]; if (y >= lo && y <= hi && (!test || test(i))) out.push(i); } return out; };
+  const mean = (L, q) => { let s = 0; for (const i of L) s += P[i * 3 + q]; return L.length ? s / L.length : 0; };
+  // which way it faces: the toes stick out in front of the ankles
+  const toes = slice(y0, at(0.03)), ankles = slice(at(0.06), at(0.1));
+  const front = mean(toes, 2) >= mean(ankles, 2) ? 1 : -1, left = front;   // (facing +z, its left is +x)
+  // the hands: the points furthest to each side; the arms' height
+  let tipL = -1, tipR = -1;
+  for (let i = 0; i < n; i++) { const x = P[i * 3] * left; if (P[i * 3 + 1] < at(0.45)) continue; if (tipL < 0 || x > P[tipL * 3] * left) tipL = i; if (tipR < 0 || x < P[tipR * 3] * left) tipR = i; }
+  const tip = (i) => [P[i * 3], P[i * 3 + 1], P[i * 3 + 2]];
+  const armY = (P[tipL * 3 + 1] + P[tipR * 3 + 1]) / 2;
+  const reach = Math.min(Math.abs(P[tipL * 3]), Math.abs(P[tipR * 3]));
+  // the chest's half width, under the arms
+  const chestS = slice(armY - 0.13 * H, armY - 0.09 * H, (i) => Math.abs(P[i * 3]) < reach * 0.45).map((i) => Math.abs(P[i * 3])).sort((a, b) => a - b);
+  const hw = chestS.length ? chestS[Math.floor(chestS.length * 0.9)] : 0.12 * H;
+  const zAt = (y, half) => { const L = slice(y - 0.02 * H, y + 0.02 * H, (i) => Math.abs(P[i * 3]) < half); return L.length ? mean(L, 2) : 0; };
+  // where the legs part: the highest height with nothing near the middle
+  let crotch = at(0.45);
+  // (a slice counts only if it has points at all: on a coarse mesh a thin one can fall between two rings)
+  for (let f = 0.56; f > 0.25; f -= 0.005) {
+    const L = slice(at(f) - 0.01 * H, at(f) + 0.01 * H);
+    if (L.length && !L.some((i) => Math.abs(P[i * 3]) < 0.012 * H)) { crotch = at(f); break; }
+  }
+  const legAt = (y, side) => { const L = slice(y - 0.015 * H, y + 0.015 * H, (i) => P[i * 3] * left * side > 0.005 * H); return L.length ? [mean(L, 0), y, mean(L, 2)] : [side * left * 0.08 * H, y, 0]; };
+  const J = new Float64Array(RIG_JOINTS.length * 3);
+  const put = (name, p) => J.set(p, RIG_INDEX[name] * 3);
+  const zMid = zAt(at(0.6), hw);
+  put('hips', [0, crotch + 0.06 * H, zAt(crotch + 0.06 * H, hw)]);
+  // (the spine on the line from the hips to the neck: long hair down the back would pull a slice's middle behind)
+  const hz = J[RIG_INDEX.hips * 3 + 2], ny = armY + 0.025 * H, nz = zAt(ny, hw * 0.5), hy = crotch + 0.06 * H;
+  const zOn = (y) => hz + (nz - hz) * (y - hy) / (ny - hy || 1);
+  put('spine', [0, at(0.63), zOn(at(0.63))]);
+  put('chest', [0, at(0.72), zOn(at(0.72))]);
+  put('neck', [0, ny, nz]);
+  put('head', [0, at(0.875), zAt(at(0.875), hw * 0.6)]);
+  put('headTop', [0, y1, zAt(at(0.95), hw * 0.6)]);
+  for (const [sd, s] of [['L', 1], ['R', -1]]) {
+    const x = s * left, t = tip(sd === 'L' ? tipL : tipR);
+    const sh = [x * hw * 1.05, armY, zAt(armY, hw * 1.1)];
+    const d = [t[0] - sh[0], t[1] - sh[1], t[2] - sh[2]], dl = Math.hypot(...d) || 1;
+    const wr = [t[0] - d[0] / dl * 0.105 * H, t[1] - d[1] / dl * 0.105 * H, t[2] - d[2] / dl * 0.105 * H];
+    put('clav' + sd, [x * hw * 0.22, armY - 0.01 * H, sh[2]]);
+    put('shoulder' + sd, sh);
+    put('elbow' + sd, [sh[0] + (wr[0] - sh[0]) * 0.5, sh[1] + (wr[1] - sh[1]) * 0.5, sh[2] + (wr[2] - sh[2]) * 0.5]);
+    put('wrist' + sd, wr);
+    put('hand' + sd, t);
+    const th = legAt(crotch - 0.03 * H, s); th[1] = crotch + 0.035 * H;
+    put('thigh' + sd, th);
+    put('knee' + sd, legAt(at(0.285), s));
+    const an = legAt(at(0.055), s);
+    put('ankle' + sd, an);
+    // the toe: the furthest forward point of that foot
+    let best = -Infinity, toe = [an[0], at(0.012), an[2] + front * 0.08 * H];
+    for (const i of toes) if (P[i * 3] * x > 0) { const z = P[i * 3 + 2] * front; if (z > best) { best = z; toe = [P[i * 3], at(0.012), P[i * 3 + 2]]; } }
+    put('toe' + sd, toe);
+  }
+  void zMid;
+  return { J, H, front, left };
+}
+
+// the bones (parent joint → joint); a point on one follows the parent joint's turn
+const RIG_BONES = RIG_JOINTS.map((j, k) => [j[1], k]).filter((b) => b[0] >= 0);
+function rigWeights(m, J, H, idx) {
+  const P = m.pos, B = RIG_BONES.length, nI = idx.length;
+  // points at one place (a game model split at its UV seams) are one point here, so they keep together
+  const key = new Map(), rep = new Int32Array(nI), reps = [];
+  const q = 1e-5 * H;
+  for (let k = 0; k < nI; k++) {
+    const i = idx[k], kk = Math.round(P[i * 3] / q) + ',' + Math.round(P[i * 3 + 1] / q) + ',' + Math.round(P[i * 3 + 2] / q);
+    let r = key.get(kk); if (r === undefined) { r = reps.length; key.set(kk, r); reps.push(i); }
+    rep[k] = r;
+  }
+  const R = reps.length, W = new Float32Array(R * B), sig = 0.012 * H;
+  for (let r = 0; r < R; r++) {
+    const i = reps[r], px = P[i * 3], py = P[i * 3 + 1], pz = P[i * 3 + 2];
+    const d = new Float64Array(B); let dmin = Infinity;
+    for (let b = 0; b < B; b++) {
+      const a = RIG_BONES[b][0] * 3, e = RIG_BONES[b][1] * 3;
+      const ax = J[a], ay = J[a + 1], az = J[a + 2], ux = J[e] - ax, uy = J[e + 1] - ay, uz = J[e + 2] - az, L2 = ux * ux + uy * uy + uz * uz || 1e-12;
+      const t = ((px - ax) * ux + (py - ay) * uy + (pz - az) * uz) / L2, tc = Math.min(1, Math.max(0, t));
+      const dx = px - ax - ux * tc, dy = py - ay - uy * tc, dz = pz - az - uz * tc;
+      // (behind the joint a bone starts at, it counts for less: the chest under the armpit is not the arm's)
+      d[b] = Math.sqrt(dx * dx + dy * dy + dz * dz) + Math.max(0, -t) * Math.sqrt(L2) * 1.5;
+      if (d[b] < dmin) dmin = d[b];
+    }
+    let s = 0;
+    for (let b = 0; b < B; b++) { const w = d[b] - dmin < 5 * sig ? Math.exp(-(d[b] - dmin) / sig) : 0; W[r * B + b] = w; s += w; }
+    for (let b = 0; b < B; b++) W[r * B + b] /= s;
+  }
+  // smoothed over the surface (between the one-place points), so a joint bends over a band, not at a seam
+  const nb = Array.from({ length: R }, () => []);
+  const where = new Int32Array(m.n).fill(-1); for (let k = 0; k < nI; k++) where[idx[k]] = rep[k];
+  for (let t = 0; t < m.f; t++) for (let c = 0; c < 3; c++) {
+    const a = where[m.idx[t * 3 + c]], b = where[m.idx[t * 3 + (c + 1) % 3]];
+    if (a >= 0 && b >= 0 && a !== b) { nb[a].push(b); nb[b].push(a); }
+  }
+  let cur = W, nxt = new Float32Array(R * B);
+  for (let it = 0; it < 6; it++) {
+    for (let r = 0; r < R; r++) {
+      const L = nb[r];
+      for (let b = 0; b < B; b++) {
+        let s = 0; for (const u of L) s += cur[u * B + b];
+        nxt[r * B + b] = L.length ? 0.5 * cur[r * B + b] + 0.5 * s / L.length : cur[r * B + b];
+      }
+    }
+    [cur, nxt] = [nxt, cur];
+  }
+  // the four largest of each point
+  const wI = new Int16Array(nI * 4).fill(-1), wV = new Float32Array(nI * 4);
+  for (let k = 0; k < nI; k++) {
+    const r = rep[k], top = [];
+    for (let b = 0; b < B; b++) { const w = cur[r * B + b]; if (w > 1e-4) top.push([w, b]); }
+    top.sort((x, y) => y[0] - x[0]); top.length = Math.min(4, top.length);
+    const s = top.reduce((a, x) => a + x[0], 0) || 1;
+    top.forEach(([w, b], j) => { wI[k * 4 + j] = b; wV[k * 4 + j] = w / s; });
+  }
+  return { wI, wV };
+}
+
+function rigStart() {
+  if (stroke || working) return false;
+  const m = mesh, ids = [];
+  for (let i = 0; i < m.n; i++) { if (m.dyn && !m.vfA[i].length) continue; if (m.mask[i] < 1 && !m.hid[i]) ids.push(i); }
+  if (!ids.length) { toast('Всичко е маскирано.'); return false; }
+  const idx = Uint32Array.from(ids), orig = new Float32Array(idx.length * 3);
+  idx.forEach((i, k) => { orig[k * 3] = m.pos[i * 3]; orig[k * 3 + 1] = m.pos[i * 3 + 1]; orig[k * 3 + 2] = m.pos[i * 3 + 2]; });
+  const fit = rigFit(m);
+  rig = { mesh: m, idx, orig, J: fit.J, H: fit.H, front: fit.front, left: fit.left, rot: new Float64Array(RIG_JOINTS.length * 3), sel: RIG_INDEX.shoulderL, edit: false, serial: undoSerial };
+  rigReweigh();
+  syncRigUI(); drawOverlay(); requestRender();
+  return true;
+}
+function rigReweigh() { const w = rigWeights(rig.mesh, rig.J, rig.H, rig.idx); rig.wI = w.wI; rig.wV = w.wV; }
+function rigDrop() { if (rig && rigPosed()) rigCommit(); rig = null; syncRigUI(); drawOverlay(); }
+const rigPosed = () => rig && rig.rot.some((v) => v !== 0);
+
+// every joint's turn and shift (applied to rest points): R (3×3, rows) and t, each joint after its parent
+function rigTransforms() {
+  const n = RIG_JOINTS.length, R = new Float64Array(n * 9), T = new Float64Array(n * 3), J = rig.J;
+  const q = new THREE.Quaternion(), e = new THREE.Euler(), M = new THREE.Matrix4();
+  for (let k = 0; k < n; k++) {
+    const p = RIG_JOINTS[k][1], a = rig.rot.subarray(k * 3, k * 3 + 3);
+    e.set(a[0] * Math.PI / 180, a[1] * Math.PI / 180, a[2] * Math.PI / 180, 'YXZ'); q.setFromEuler(e); M.makeRotationFromQuaternion(q);
+    const m = M.elements, L = [m[0], m[4], m[8], m[1], m[5], m[9], m[2], m[6], m[10]];   // (rows)
+    // local: about the joint's rest place: p → L (p − j) + j
+    const jx = J[k * 3], jy = J[k * 3 + 1], jz = J[k * 3 + 2];
+    const lt = [jx - (L[0] * jx + L[1] * jy + L[2] * jz), jy - (L[3] * jx + L[4] * jy + L[5] * jz), jz - (L[6] * jx + L[7] * jy + L[8] * jz)];
+    if (p < 0) { R.set(L, k * 9); T.set(lt, k * 3); continue; }
+    const PR = R.subarray(p * 9, p * 9 + 9), PT = T.subarray(p * 3, p * 3 + 3);
+    for (let r = 0; r < 3; r++) for (let c = 0; c < 3; c++) R[k * 9 + r * 3 + c] = PR[r * 3] * L[c] + PR[r * 3 + 1] * L[3 + c] + PR[r * 3 + 2] * L[6 + c];
+    for (let r = 0; r < 3; r++) T[k * 3 + r] = PR[r * 3] * lt[0] + PR[r * 3 + 1] * lt[1] + PR[r * 3 + 2] * lt[2] + PT[r];
+  }
+  return { R, T };
+}
+// where a rest point goes under joint k's transform
+const rigMove = (X, k, x, y, z) => [X.R[k * 9] * x + X.R[k * 9 + 1] * y + X.R[k * 9 + 2] * z + X.T[k * 3], X.R[k * 9 + 3] * x + X.R[k * 9 + 4] * y + X.R[k * 9 + 5] * z + X.T[k * 3 + 1], X.R[k * 9 + 6] * x + X.R[k * 9 + 7] * y + X.R[k * 9 + 8] * z + X.T[k * 3 + 2]];
+// the joints where the pose puts them
+function rigPosedJoints() {
+  const X = rigTransforms(), J = rig.J, out = new Float64Array(J.length);
+  RIG_JOINTS.forEach((j, k) => { const p = j[1] < 0 ? k : j[1]; out.set(rigMove(X, p, J[k * 3], J[k * 3 + 1], J[k * 3 + 2]), k * 3); });
+  return out;
+}
+// the skin, posed
+function rigPose() {
+  if (!rig || rig.mesh !== mesh) return;
+  const X = rigTransforms(), m = mesh, P = m.pos, O = rig.orig, I = rig.idx, wI = rig.wI, wV = rig.wV;
+  // (no pose: the rest itself, to the bit — a sum of weights is not always exactly 1)
+  const still = !rigPosed();
+  for (let k = 0; k < I.length; k++) {
+    if (still) { const i = I[k]; P[i * 3] = O[k * 3]; P[i * 3 + 1] = O[k * 3 + 1]; P[i * 3 + 2] = O[k * 3 + 2]; continue; }
+    const x = O[k * 3], y = O[k * 3 + 1], z = O[k * 3 + 2];
+    let sx = 0, sy = 0, sz = 0;
+    for (let j = 0; j < 4; j++) {
+      const b = wI[k * 4 + j]; if (b < 0) break;
+      const w = wV[k * 4 + j], jt = RIG_BONES[b][0], o = jt * 9, t = jt * 3;
+      sx += w * (X.R[o] * x + X.R[o + 1] * y + X.R[o + 2] * z + X.T[t]);
+      sy += w * (X.R[o + 3] * x + X.R[o + 4] * y + X.R[o + 5] * z + X.T[t + 1]);
+      sz += w * (X.R[o + 6] * x + X.R[o + 7] * y + X.R[o + 8] * z + X.T[t + 2]);
+    }
+    const i = I[k]; P[i * 3] = sx; P[i * 3 + 1] = sy; P[i * 3 + 2] = sz;
+  }
+  m.updateNormals(I, I.length);
+  uploadAll(geo.attributes.position); uploadAll(geo.attributes.normal);
+  bvhDirty = true; requestRender(); drawOverlay();
+}
+// the pose kept as one undo step; the skeleton stays, its rest now the pose
+function rigCommit() {
+  if (!rig || !rigPosed() || rig.mesh !== mesh) return;
+  const m = mesh, I = rig.idx, n = I.length, col = new Float32Array(n * 3), mask = new Float32Array(n);
+  I.forEach((i, k) => { for (let c = 0; c < 3; c++) col[k * 3 + c] = m.col[i * 3 + c]; mask[k] = m.mask[i]; });
+  const J = rigPosedJoints();
+  rig.committing = true;
+  pushUndo({ type: 'verts', idx: I, pos: rig.orig.slice(), col, mask, rigJ: rig.J.slice() });
+  rig.committing = false;
+  I.forEach((i, k) => { rig.orig[k * 3] = m.pos[i * 3]; rig.orig[k * 3 + 1] = m.pos[i * 3 + 1]; rig.orig[k * 3 + 2] = m.pos[i * 3 + 2]; });
+  rig.J = J; rig.rot.fill(0); rig.serial = undoSerial;
+  scheduleAutosave(); syncRigUI(); drawOverlay();
+}
+function rigSet(name, angles) {
+  if (!rig) return;
+  const k = typeof name === 'number' ? name : RIG_INDEX[name];
+  rig.rot.set(angles, k * 3); rigPose(); syncRigUI();
+}
+
+// Reach (inverse kinematics, cyclic coordinate descent): a hand or a foot dragged to a point, the joints
+// above it turn so that it gets there — each in turn, from the nearest, toward the point — and the angles
+// stay in the joints' sliders for fine work
+const RIG_REACH = {
+  wristL: ['elbowL', 'shoulderL'], handL: ['wristL', 'elbowL', 'shoulderL'], elbowL: ['shoulderL'],
+  wristR: ['elbowR', 'shoulderR'], handR: ['wristR', 'elbowR', 'shoulderR'], elbowR: ['shoulderR'],
+  ankleL: ['kneeL', 'thighL'], toeL: ['ankleL', 'kneeL', 'thighL'], kneeL: ['thighL'],
+  ankleR: ['kneeR', 'thighR'], toeR: ['ankleR', 'kneeR', 'thighR'], kneeR: ['thighR'],
+  head: ['neck', 'chest'], headTop: ['head', 'neck'],
+};
+function rigReach(name, target, iters = 16) {
+  if (!rig) return 0;
+  const end = typeof name === 'number' ? name : RIG_INDEX[name], chain = RIG_REACH[RIG_JOINTS[end][0]];
+  if (!chain) return 0;
+  const tq = new THREE.Vector3(...target), qp = new THREE.Quaternion(), qj = new THREE.Quaternion(), dq = new THREE.Quaternion(), e = new THREE.Euler(), M = new THREE.Matrix4();
+  const a = new THREE.Vector3(), b = new THREE.Vector3();
+  let err = Infinity;
+  for (let it = 0; it < iters; it++) {
+    for (const jn of chain) {
+      const j = RIG_INDEX[jn], PJ = rigPosedJoints(), X = rigTransforms();
+      a.set(PJ[end * 3] - PJ[j * 3], PJ[end * 3 + 1] - PJ[j * 3 + 1], PJ[end * 3 + 2] - PJ[j * 3 + 2]);
+      b.set(tq.x - PJ[j * 3], tq.y - PJ[j * 3 + 1], tq.z - PJ[j * 3 + 2]);
+      if (a.lengthSq() < 1e-14 || b.lengthSq() < 1e-14) continue;
+      dq.setFromUnitVectors(a.normalize(), b.normalize());
+      // the joint's own turn in its parent's turned frame: q' = qp⁻¹ · Δ · qp · q
+      const p = RIG_JOINTS[j][1], R = X.R;
+      if (p >= 0) { const o = p * 9; M.set(R[o], R[o + 1], R[o + 2], 0, R[o + 3], R[o + 4], R[o + 5], 0, R[o + 6], R[o + 7], R[o + 8], 0, 0, 0, 0, 1); qp.setFromRotationMatrix(M); } else qp.identity();
+      const r = rig.rot; e.set(r[j * 3] * Math.PI / 180, r[j * 3 + 1] * Math.PI / 180, r[j * 3 + 2] * Math.PI / 180, 'YXZ'); qj.setFromEuler(e);
+      const qn = qp.clone().invert().multiply(dq).multiply(qp).multiply(qj);
+      e.setFromQuaternion(qn, 'YXZ');
+      r[j * 3] = e.x * 180 / Math.PI; r[j * 3 + 1] = e.y * 180 / Math.PI; r[j * 3 + 2] = e.z * 180 / Math.PI;
+    }
+    const PJ = rigPosedJoints();
+    err = Math.hypot(PJ[end * 3] - tq.x, PJ[end * 3 + 1] - tq.y, PJ[end * 3 + 2] - tq.z);
+    if (err < rig.H * 1e-4) break;
+  }
+  rigPose(); syncRigUI();
+  return err;
+}
+// the skeleton on screen: bones as lines, joints as dots (the chosen one larger)
+function drawRig(el) {
+  if (!rig || rig.mesh !== mesh) return;
+  camera.updateMatrixWorld();
+  const J = rigPosedJoints(), S2 = RIG_JOINTS.map((j, k) => toScreen(new THREE.Vector3(J[k * 3], J[k * 3 + 1], J[k * 3 + 2])));
+  for (const [p, k] of RIG_BONES) {
+    const a = S2[p], b = S2[k];
+    el('line', { x1: a[0], y1: a[1], x2: b[0], y2: b[1], stroke: '#000', 'stroke-opacity': 0.4, 'stroke-width': 4 });
+    el('line', { x1: a[0], y1: a[1], x2: b[0], y2: b[1], stroke: '#ffd48a', 'stroke-width': 1.8 });
+  }
+  S2.forEach((s, k) => {
+    const on = k === rig.sel, end = !RIG_JOINTS[k][2];
+    el('circle', { cx: s[0], cy: s[1], r: on ? 7 : end ? 3 : 5, fill: on ? '#ff8a5c' : end ? '#ffd48a' : '#8ad0ff', stroke: '#000', 'stroke-opacity': 0.6, 'stroke-width': 1.2 });
+  });
+}
+// a press near a joint: choose it; with „Мести ставите“ drag it (in the screen's plane through it)
+function rigDown(x, y, e) {
+  if (!rig || rig.mesh !== mesh) return false;
+  camera.updateMatrixWorld();
+  const J = rigPosedJoints();
+  let best = -1, bd = 14 * 14;
+  RIG_JOINTS.forEach((j, k) => { const s = toScreen(new THREE.Vector3(J[k * 3], J[k * 3 + 1], J[k * 3 + 2])); const d = (s[0] - x) ** 2 + (s[1] - y) ** 2; if (d < bd) { bd = d; best = k; } });
+  if (best < 0) return false;
+  if (RIG_JOINTS[best][2]) rig.sel = best;
+  syncRigUI(); drawOverlay();
+  const camN = new THREE.Vector3(0, 0, 1).applyQuaternion(camera.quaternion);
+  // (a hand, a foot, an elbow, a knee or the head dragged: the joints above it follow — reach)
+  if (!rig.edit) { if (RIG_REACH[RIG_JOINTS[best][0]]) gesture = { kind: 'rigreach', joint: best, x0: x, y0: y, x, y, id: e.pointerId, start: new THREE.Vector3(J[best * 3], J[best * 3 + 1], J[best * 3 + 2]), camN }; return true; }
+  if (rigPosed()) { toast('Ставите се местят само без поза: „Нулирай позата“ или „Приложи позата“ първо.'); return true; }
+  const p = new THREE.Vector3(J[best * 3], J[best * 3 + 1], J[best * 3 + 2]);
+  gesture = { kind: 'rigjoint', joint: best, x0: x, y0: y, x, y, id: e.pointerId, start: p, camN };
+  return true;
+}
+function rigDrag(g) {
+  const to = screenToPlane(g.x, g.y, g.start, g.camN); if (!to) return;
+  rig.J.set([to.x, to.y, to.z], g.joint * 3);
+  drawOverlay();
+}
+function rigDragEnd(g) { if (g.moved) { rigReweigh(); toast('Ставата е преместена; теглата са сметнати наново.'); } }
+
+// the skeleton's panel
+function syncRigUI() {
+  const on = !!(rig && rig.mesh === mesh);
+  $('rigBody').hidden = !on; $('bRigStart').textContent = on ? 'Намери ставите наново' : 'Сложи скелет';
+  if (!on) return;
+  const sel = $('rigJoint');
+  if (!sel.options.length) RIG_JOINTS.forEach((j, k) => { if (j[2]) { const o = document.createElement('option'); o.value = k; o.textContent = j[2]; sel.appendChild(o); } });
+  sel.value = rig.sel;
+  for (const [id, o, q] of [['sRigX', 'oRigX', 0], ['sRigY', 'oRigY', 1], ['sRigZ', 'oRigZ', 2]]) { const v = rig.rot[rig.sel * 3 + q]; $(id).value = v; $(o).textContent = Math.round(v) + '°'; }
+  $('tRigEdit').checked = rig.edit;
+  $('bRigApply').disabled = $('bRigReset').disabled = !rigPosed();
+}
+$('bRigStart').onclick = () => { if (rig && rigPosed()) rigCommit(); if (rigStart()) toast('Скелетът е сложен: изберете става (или щракнете до нея) и я завъртете.'); };
+$('bRigDrop').onclick = () => rigDrop();
+$('rigJoint').onchange = () => { if (rig) { rig.sel = +$('rigJoint').value; syncRigUI(); drawOverlay(); } };
+for (const [id, q] of [['sRigX', 0], ['sRigY', 1], ['sRigZ', 2]]) {
+  $(id).addEventListener('input', () => {
+    if (!rig || rig.mesh !== mesh || stroke || working) return;
+    rig.rot[rig.sel * 3 + q] = +$(id).value; rigPose(); syncRigUI();
+  });
+}
+$('tRigEdit').onchange = () => { if (rig) { rig.edit = $('tRigEdit').checked; drawOverlay(); } };
+$('bRigReset').onclick = () => { if (!rig) return; rig.rot.fill(0); rigPose(); syncRigUI(); };
+$('bRigApply').onclick = () => { rigCommit(); toast('Позата е приложена (Ctrl+Z я отменя); скелетът остава в нея за още.'); };
 
 /* ---------- ZSpheres (ZBrush: ZSphere, Adaptive / Unified Skin) ----------
    An armature of spheres, each joined to the one it grew from. „Добави“: press on a sphere and drag
@@ -9036,6 +9406,7 @@ function drawOverlay() {
   if (brush().base === 'topology') drawTopo(el);
   if (brush().base === 'shadowbox') drawShadows(el);
   if (brush().base === 'gizmo' && (!g || g.kind === 'gizmo')) drawGizmo(el);
+  if (rig) drawRig(el);
   if (brush().base === 'ffd' && (!g || g.kind === 'ffd')) drawLattice(el);
   if (line && line.length > 1) {
     const pts = line.map((q) => q[0].toFixed(1) + ',' + q[1].toFixed(1)).join(' ');
@@ -11845,5 +12216,5 @@ loadAutosave().then((d) => {
     toast('Продължавате последния модел. „Нов“ започва отначало.');
   }
 });
-window.__glina = { strokeFrame, gather, bvhRefit, tiltNormal, set penTiltNow(v) { penTilt = v; }, get journal() { return journal; }, journalFile, logEv, gatherConnected, arrayDrag, foldPanel, arraySize, tposeStart, tposeApply, get TP() { return TP; }, setThick, thickOf, get rustMR() { return rustMR; }, set rustMR(v) { rustMR = v; }, mrEncode, mrDecode, mrLower, mrFrames, setWheel, camHist, camHistGo, get wheelOp() { return wheelOp; }, frameView, arrayMatrices, arrayPreview, get arrPrev() { return arrPrev; }, resetPanels, applySecLayout, get rustDyn() { return rustDyn; }, set rustDyn(v) { rustDyn = v; }, get mrPending() { return mrPending; }, openPatterns, closePatterns, selectPattern, patternAlongCurve, armPatternCurve, beginStroke, processStroke, endStroke, get rustBrushes() { return rustBrushes; }, set rustBrushes(v) { rustBrushes = v; }, openBrushPanel, closeBrushPanel, openPalette, closePalette, setDrawerTab, railIds, microPoly, topoAdd, topoBuild, topoMake, get topoLines() { return topoLines; }, set topoLines(v) { topoLines = v; }, shadowAdd, shadowMake, get shadows() { return shadows; }, set shadows(v) { shadows = v; }, earClip, shadowPrism, viewAxis, bendBuild, vdmCapture, vdmReset, get vdmField() { return vdmField; }, set vdmField(v) { vdmField = v; }, vdmDefault, snakeAlongCurve, quadRemesh, quadRemeshArrays, surfaceStats, get coreSync() { return coreSync; }, set subdivCore(v) { subdivCore = v; }, polyTris, studioPNG, setCustomMatcap, dropCustomMatcap, get customMatcap() { return customMatcap; }, matcapTextures, material, get gmesh() { return gmesh; }, renderer, makeCube, polishFeatures, sliceGroups, makeGear, makeTube, makeRing, revolve, meshToAxis, straighten, transformTools, gizmoTools, eigenSym3, subdivideArrays, slimeBridge, nanoMesh, maskIslands, texturedFiles, zipMany, levelArrays, zmBuild, quadsOf, exportSTL, renderPrintInfo, decimate, decimateArrays, printScale, projectBytes, saveProject, openProject, packValue, unpackValue, panelLoops, balloonTool, shellFrom, refOpen, refState, refColourAt, refLayout, smoothViewUpdate, get smoothViewObj() { return smoothViewObj; }, recallFrom, makeFibers, fiberArrays, projectAll, storeMorph, switchMorph, dropMorph, morphOf, fillColour, cavityColour, zsOpen, zsClose, zsSkin, get zs() { return zs; }, xtract, latticeLive, latticeScreen, get lattice() { return lattice; }, surfaceContrast, snapshotPNG, maskHidden, startCloth, stopCloth, get clothRun() { return clothRun; }, hideSelection, hideGroup, showAll, invertVisibility, hideMasked, deleteHidden, hiddenCount, setHiddenUndoable, deform, makeArray, arrayArrays, setGizmoMode, get gizmoPin() { return gizmoPin; }, set gizmoPin(v) { gizmoPin = v; }, exportOBJ, scheduleAutosave, get TOOLS() { return TOOLS; }, get curTool() { return curTool; }, activateTool, addTool, appendPrimitive, duplicateTool, deleteTool, moveTool, mergeDown, splitGroups, extractTool, extractShell, makeBoolean, newScene, gizmoHandle, gizmoScreen, get solo() { return solo; }, set solo(v) { solo = v; renderOthers(); }, toolArrays, voxelCombine, voxelRemesh, coreStart, get working() { return working; }, sliceByPlane, mirrorWeldArrays, mirrorWeld, mirrorFlip, applyNoise, snapView, setOrtho, historyJump, polyframe, get cam() { return cam; }, trimByPlane, applyCut, tubeArrays, immShape, hasOpenEdges, get curve() { return liveCurve(); }, dropCurve, get immFile() { return immFile; }, set immFile(v) { immFile = v; }, get LAYERS() { return LAYERS; }, get recLayer() { return recLayer; }, addLayer, deleteLayer, toggleLayer, recordLayer, setLayerStrength, bakeLayers, groupOp, maskAllBut, groupNear, get mesh() { return mesh; }, get stroke() { return stroke; }, get gesture() { return gesture; }, get nav() { return nav; }, get MR() { return MR; }, syncSym, get SYM() { return SYM; }, setLevel, divide, deleteLower, deleteHigher, camera, orbit, pick, selectTool, brush, brushById, maskOp, remesh, undo, redo, subdivide, setDyntopo, floodDetail, S, get undoStack() { return undoStack; } };
+window.__glina = { rigReach, rigPosedJoints: () => rigPosedJoints(), rigStart, rigSet, rigCommit, rigPose, rigDrop, get rig() { return rig; }, RIG_JOINTS, strokeFrame, gather, bvhRefit, tiltNormal, set penTiltNow(v) { penTilt = v; }, get journal() { return journal; }, journalFile, logEv, gatherConnected, arrayDrag, foldPanel, arraySize, tposeStart, tposeApply, get TP() { return TP; }, setThick, thickOf, get rustMR() { return rustMR; }, set rustMR(v) { rustMR = v; }, mrEncode, mrDecode, mrLower, mrFrames, setWheel, camHist, camHistGo, get wheelOp() { return wheelOp; }, frameView, arrayMatrices, arrayPreview, get arrPrev() { return arrPrev; }, resetPanels, applySecLayout, get rustDyn() { return rustDyn; }, set rustDyn(v) { rustDyn = v; }, get mrPending() { return mrPending; }, openPatterns, closePatterns, selectPattern, patternAlongCurve, armPatternCurve, beginStroke, processStroke, endStroke, get rustBrushes() { return rustBrushes; }, set rustBrushes(v) { rustBrushes = v; }, openBrushPanel, closeBrushPanel, openPalette, closePalette, setDrawerTab, railIds, microPoly, topoAdd, topoBuild, topoMake, get topoLines() { return topoLines; }, set topoLines(v) { topoLines = v; }, shadowAdd, shadowMake, get shadows() { return shadows; }, set shadows(v) { shadows = v; }, earClip, shadowPrism, viewAxis, bendBuild, vdmCapture, vdmReset, get vdmField() { return vdmField; }, set vdmField(v) { vdmField = v; }, vdmDefault, snakeAlongCurve, quadRemesh, quadRemeshArrays, surfaceStats, get coreSync() { return coreSync; }, set subdivCore(v) { subdivCore = v; }, polyTris, studioPNG, setCustomMatcap, dropCustomMatcap, get customMatcap() { return customMatcap; }, matcapTextures, material, get gmesh() { return gmesh; }, renderer, makeCube, polishFeatures, sliceGroups, makeGear, makeTube, makeRing, revolve, meshToAxis, straighten, transformTools, gizmoTools, eigenSym3, subdivideArrays, slimeBridge, nanoMesh, maskIslands, texturedFiles, zipMany, levelArrays, zmBuild, quadsOf, exportSTL, renderPrintInfo, decimate, decimateArrays, printScale, projectBytes, saveProject, openProject, packValue, unpackValue, panelLoops, balloonTool, shellFrom, refOpen, refState, refColourAt, refLayout, smoothViewUpdate, get smoothViewObj() { return smoothViewObj; }, recallFrom, makeFibers, fiberArrays, projectAll, storeMorph, switchMorph, dropMorph, morphOf, fillColour, cavityColour, zsOpen, zsClose, zsSkin, get zs() { return zs; }, xtract, latticeLive, latticeScreen, get lattice() { return lattice; }, surfaceContrast, snapshotPNG, maskHidden, startCloth, stopCloth, get clothRun() { return clothRun; }, hideSelection, hideGroup, showAll, invertVisibility, hideMasked, deleteHidden, hiddenCount, setHiddenUndoable, deform, makeArray, arrayArrays, setGizmoMode, get gizmoPin() { return gizmoPin; }, set gizmoPin(v) { gizmoPin = v; }, exportOBJ, scheduleAutosave, get TOOLS() { return TOOLS; }, get curTool() { return curTool; }, activateTool, addTool, appendPrimitive, duplicateTool, deleteTool, moveTool, mergeDown, splitGroups, extractTool, extractShell, makeBoolean, newScene, gizmoHandle, gizmoScreen, get solo() { return solo; }, set solo(v) { solo = v; renderOthers(); }, toolArrays, voxelCombine, voxelRemesh, coreStart, get working() { return working; }, sliceByPlane, mirrorWeldArrays, mirrorWeld, mirrorFlip, applyNoise, snapView, setOrtho, historyJump, polyframe, get cam() { return cam; }, trimByPlane, applyCut, tubeArrays, immShape, hasOpenEdges, get curve() { return liveCurve(); }, dropCurve, get immFile() { return immFile; }, set immFile(v) { immFile = v; }, get LAYERS() { return LAYERS; }, get recLayer() { return recLayer; }, addLayer, deleteLayer, toggleLayer, recordLayer, setLayerStrength, bakeLayers, groupOp, maskAllBut, groupNear, get mesh() { return mesh; }, get stroke() { return stroke; }, get gesture() { return gesture; }, get nav() { return nav; }, get MR() { return MR; }, syncSym, get SYM() { return SYM; }, setLevel, divide, deleteLower, deleteHigher, camera, orbit, pick, selectTool, brush, brushById, maskOp, remesh, undo, redo, subdivide, setDyntopo, floodDetail, S, get undoStack() { return undoStack; } };
 </script>
